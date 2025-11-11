@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Hurricanes in the U.S. that caused major impact 1992-2024</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  :root{--bg:#050a1a;--panel:#0a1330d9;--text:#e8f2ff;--muted:#aecdff}
+  html,body{height:100dvh;margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial;overflow:hidden}
+  .wrap{display:grid;grid-template-columns:minmax(620px,58%) minmax(480px,42%);gap:16px;padding:12px 16px;box-sizing:border-box;height:100dvh}
+  .panel{background:var(--panel);border:1px solid #264072;border-radius:14px}
+  .pad{padding:12px}
+  #mapHost{height:100%;border:1px solid #264072;border-radius:14px;overflow:hidden}
+  .rightCol{display:grid;grid-template-rows:1fr auto;gap:12px;height:100%;min-height:0}
+  #viewer{height:100%;border:1px solid #27417a;border-radius:12px;position:relative;background:#040a18}
+  #loading3d{position:absolute;inset:0;display:none;align-items:center;justify-content:center;color:#cfe1ff;background:#0004;backdrop-filter:blur(2px);white-space:pre-wrap;text-align:center;padding:12px}
+  .title{font-weight:700;margin-bottom:6px}
+  .desc{color:#aecdff;font-size:.9rem;margin:0 0 8px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .pill{display:inline-block;border:1px solid #2a4a88;border-radius:999px;padding:4px 10px;font-size:.85rem;color:#aecdff}
+  .rangeWrap{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  input[type="range"]{width:160px}
+  button{background:#173061;border:1px solid #3a5fa9;color:#e8f2ff;border-radius:10px;padding:7px 12px;cursor:pointer}
+  button:hover{filter:brightness(1.12)}
+  .chip{padding:4px 8px;border-radius:8px;border:1px solid #3b61ad;font-size:.9rem;color:#dcebff;margin:2px;display:inline-block}
+  @media (max-width:1100px){.wrap{grid-template-columns:1fr;grid-template-rows:52% 48%}#mapHost{height:100%}}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div id="mapHost" class="panel" aria-label="Map of contiguous U.S."></div>
+    <div class="rightCol">
+      <div class="panel pad" style="padding:10px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="font-weight:700">3D Model</span>
+          <button id="fsBtn" aria-label="Fullscreen toggle">Enter Fullscreen</button>
+        </div>
+        <div id="viewer"><div id="loading3d">Loading 3D model…</div></div>
+      </div>
+      <div class="panel pad">
+        <div class="title">Hurricanes in the U.S. that caused major impact 1992-2024</div>
+        <p class="desc">Click a storm on the map → zoom & load its 3D model. Click a state → highlight & zoom.</p>
+        <div class="row" style="margin:6px 0 8px">
+          <div class="rangeWrap">
+            <span id="yrMinLbl" class="pill">1992</span>
+            <input id="yrMin" type="range" min="1992" max="2024" value="1992" aria-label="Year start">
+            <input id="yrMax" type="range" min="1992" max="2024" value="2024" aria-label="Year end">
+            <span id="yrMaxLbl" class="pill">2024</span>
+          </div>
+          <div class="row"><button id="resetBtn" aria-label="Reset view">Reset View</button></div>
+        </div>
+        <div style="font-size:.95rem;color:#cfe1ff;display:grid;grid-template-columns:auto 1fr;gap:6px 10px">
+          <div>Name:</div> <div><span id="name">—</span></div>
+          <div>Year:</div> <div><span id="year">—</span></div>
+          <div>Lat/Lon:</div> <div><span id="latlon">—</span></div>
+          <div style="margin-top:2px">Affected States:</div>
+          <div id="states"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script src="https://cdn.jsdelivr.net/npm/p5@1.11.0/lib/p5.min.js"></script>
+<script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }</script>
+
+<!-- Three.js：更亮灯光 + PCA 立正 + 最大底面朝下 + 全部上下倒置 -->
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/controls/OrbitControls.js";
+import { STLLoader } from "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/loaders/STLLoader.js";
+
+const container=document.getElementById("viewer");
+const loading=document.getElementById("loading3d");
+let renderer,scene,camera,controls,modelGroup,currentURL=null;
+
+const GRAD_TOP=new THREE.Color("#e8f2ff");
+const GRAD_BOTTOM=new THREE.Color("#3a7bd5");
+const DECOR_BLUE=new THREE.Color("#8fb5ff");
+const STAR_COLOR=new THREE.Color("#bcd3ff");
+
+function setBanner(t){loading.style.display="flex";loading.textContent=t;}
+function hideBanner(){loading.style.display="none";}
+
+function init3D(){
+  renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+  renderer.setSize(container.clientWidth,container.clientHeight);
+  renderer.outputColorSpace=THREE.SRGBColorSpace;
+  renderer.toneMapping=THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure=1.35;
+  renderer.physicallyCorrectLights=true;
+  container.appendChild(renderer.domElement);
+
+  scene=new THREE.Scene();
+  camera=new THREE.PerspectiveCamera(45,container.clientWidth/container.clientHeight,0.1,5000);
+  camera.position.set(0,60,160);
+
+  controls=new OrbitControls(camera,renderer.domElement);
+  controls.enableDamping=true;
+
+  // 更亮的灯光
+  scene.add(new THREE.HemisphereLight(0xcfe8ff,0x0b122a,0.9));
+  scene.add(new THREE.AmbientLight(0xffffff,0.38));
+  const key=new THREE.DirectionalLight(0xffffff,1.2); key.position.set(3.2,4.2,2.4); scene.add(key);
+  const fill=new THREE.DirectionalLight(0x9fc4ff,0.7); fill.position.set(-3,2,1.2); scene.add(fill);
+  const rim=new THREE.DirectionalLight(0xffe3c0,0.9); rim.position.set(-2.2,3.2,-3.5); scene.add(rim);
+  const sparkle=new THREE.PointLight(0xffffff,0.5,400,2.0); sparkle.position.set(0,80,120); scene.add(sparkle);
+
+  modelGroup=new THREE.Group(); scene.add(modelGroup);
+  buildDecor();
+
+  let _raf=false;
+  new ResizeObserver(()=>{ if(_raf)return; _raf=true; requestAnimationFrame(()=>{ _raf=false; const w=container.clientWidth,h=container.clientHeight; if(w>0&&h>0){renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix();} }); }).observe(container);
+
+  (function loop(){
+    requestAnimationFrame(loop);
+    if(modelGroup) modelGroup.rotation.y+=0.003;
+    if(haloMesh){ haloMesh.rotation.x=0.35; haloMesh.rotation.z+=0.0016; }
+    controls.update(); renderer.render(scene,camera);
+  })();
+}
+
+/* 装饰 */
+let haloMesh,groundMesh,starPoints;
+function buildDecor(){
+  const torusGeo=new THREE.TorusGeometry(60,0.8,16,160);
+  const torusMat=new THREE.MeshBasicMaterial({color:DECOR_BLUE,transparent:true,opacity:0.18});
+  haloMesh=new THREE.Mesh(torusGeo,torusMat); haloMesh.position.set(0,18,0); scene.add(haloMesh);
+
+  const N=500,pos=new Float32Array(N*3),range=240;
+  for(let i=0;i<N;i++){ let x=(Math.random()*2-1),y=(Math.random()*2-1),z=(Math.random()*2-1); const len=Math.max(0.001,Math.hypot(x,y,z)),r=THREE.MathUtils.lerp(range*0.6,range,Math.random()); pos[i*3]=x/len*r; pos[i*3+1]=y/len*r; pos[i*3+2]=z/len*r; }
+  const starGeo=new THREE.BufferGeometry(); starGeo.setAttribute('position',new THREE.BufferAttribute(pos,3));
+  const starMat=new THREE.PointsMaterial({color:STAR_COLOR,size:1.4,sizeAttenuation:true,transparent:true,opacity:0.18,depthWrite:false});
+  starPoints=new THREE.Points(starGeo,starMat); scene.add(starPoints);
+
+  const circleGeo=new THREE.CircleGeometry(70,128);
+  const groundMat=new THREE.ShaderMaterial({
+    uniforms:{uColor:{value:DECOR_BLUE.clone()},uAlpha:{value:0.22}},
+    vertexShader:`varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader:`uniform vec3 uColor; uniform float uAlpha; varying vec2 vUv;
+      void main(){ float r=length(vUv-vec2(0.5)); float a=smoothstep(0.9,0.2,r); gl_FragColor=vec4(uColor,uAlpha*a); }`,
+    transparent:true,depthWrite:false,blending:THREE.AdditiveBlending
+  });
+  groundMesh=new THREE.Mesh(circleGeo,groundMat); groundMesh.rotation.x=-Math.PI/2; groundMesh.position.y=-5; scene.add(groundMesh);
+}
+function rescaleDecor(maxDim){
+  const base=Math.max(30,maxDim*0.9);
+  if(haloMesh){ haloMesh.geometry.dispose(); haloMesh.geometry=new THREE.TorusGeometry(base*0.7,Math.max(0.6,base*0.012),16,200); haloMesh.position.y=Math.max(12,maxDim*0.22); haloMesh.material.opacity=0.16; }
+  if(groundMesh){ groundMesh.geometry.dispose(); groundMesh.geometry=new THREE.CircleGeometry(base,160); groundMesh.position.y=-Math.max(4,maxDim*0.05); groundMesh.material.uniforms.uAlpha.value=0.22; }
+  if(starPoints){ const R=Math.max(200,maxDim*3.2),p=starPoints.geometry.attributes.position.array; for(let i=0;i<p.length/3;i++){ let x=(Math.random()*2-1),y=(Math.random()*2-1),z=(Math.random()*2-1); const len=Math.max(0.001,Math.hypot(x,y,z)),r=THREE.MathUtils.lerp(R*0.6,R,Math.random()); p[i*3]=x/len*r;p[i*3+1]=y/len*r;p[i*3+2]=z/len*r; } starPoints.geometry.attributes.position.needsUpdate=true; }
+}
+function clearModel(){
+  while(modelGroup.children.length){
+    const o=modelGroup.children.pop();
+    o.traverse(n=>{ if(n.geometry) n.geometry.dispose(); if(n.material){ Array.isArray(n.material)?n.material.forEach(m=>m.dispose()):n.material.dispose(); } });
+  }
+}
+
+/* 相机（模型更大些） */
+function fitCamera(obj){
+  const box=new THREE.Box3().setFromObject(obj);
+  const size=new THREE.Vector3(); box.getSize(size);
+  const center=new THREE.Vector3(); box.getCenter(center);
+
+  // 仅 XZ 居中，底部贴地
+  const minY=box.min.y;
+  obj.position.x -= center.x;
+  obj.position.z -= center.z;
+  obj.position.y -= minY;
+
+  const maxDim=Math.max(size.x,size.y,size.z)||1;
+  const dist=(maxDim*1.12)/Math.tan(camera.fov*Math.PI/180/2); // 更近一些
+  camera.position.set(0,dist*0.45,dist);
+  controls.target.set(0,Math.min(15, size.y*0.35),0); controls.update();
+  return maxDim;
+}
+
+/* 渐变材质（随高度） */
+function makeGradientMaterial(geo){
+  if(!geo.boundingBox) geo.computeBoundingBox();
+  const minY=geo.boundingBox.min.y, maxY=geo.boundingBox.max.y;
+  const mat=new THREE.MeshPhysicalMaterial({metalness:0.08,roughness:0.5,clearcoat:0.25,clearcoatRoughness:0.6});
+  mat.onBeforeCompile=(shader)=>{
+    shader.uniforms.uMinY={value:minY}; shader.uniforms.uMaxY={value:maxY};
+    shader.uniforms.uTop={value:GRAD_TOP}; shader.uniforms.uBottom={value:GRAD_BOTTOM};
+    shader.vertexShader='varying float vY;\n'+shader.vertexShader.replace('#include <begin_vertex>','vY=position.y;\n#include <begin_vertex>');
+    shader.fragmentShader='uniform float uMinY; uniform float uMaxY; uniform vec3 uTop; uniform vec3 uBottom; varying float vY;\n'+
+      shader.fragmentShader.replace('vec4 diffuseColor = vec4( diffuse, opacity );',
+      'float t=clamp((vY-uMinY)/max(0.0001,(uMaxY-uMinY)),0.0,1.0);\nvec3 grad=mix(uBottom,uTop,t);\nvec4 diffuseColor=vec4(grad,opacity);');
+  };
+  return mat;
+}
+
+/* ============ 立正步骤：PCA + 最大底面朝下 + （新增）全部上下倒置 ============ */
+function extractPositions(geo){
+  const pos=geo.getAttribute('position'); const n=pos.count; const arr=new Float32Array(n*3);
+  for(let i=0;i<n;i++){ arr[i*3]=pos.getX(i); arr[i*3+1]=pos.getY(i); arr[i*3+2]=pos.getZ(i); }
+  return arr;
+}
+function mean3(a){ let x=0,y=0,z=0,n=a.length/3; for(let i=0;i<n;i++){ x+=a[i*3]; y+=a[i*3+1]; z+=a[i*3+2]; } return [x/n,y/n,z/n]; }
+function cov3(a,mu){ const n=a.length/3; let cxx=0,cxy=0,cxz=0,cyy=0,cyz=0,czz=0;
+  for(let i=0;i<n;i++){ const x=a[i*3]-mu[0],y=a[i*3+1]-mu[1],z=a[i*3+2]-mu[2]; cxx+=x*x; cxy+=x*y; cxz+=x*z; cyy+=y*y; cyz+=y*z; czz+=z*z; }
+  const inv=n>1?1/(n-1):1; return [cxx*inv,cxy*inv,cxz*inv, cxy*inv,cyy*inv,cyz*inv, cxz*inv,cyz*inv,czz*inv];
+}
+function powerIter(M,it=60){ let v=[1,0,0]; for(let k=0;k<it;k++){ const x=M[0]*v[0]+M[1]*v[1]+M[2]*v[2], y=M[3]*v[0]+M[4]*v[1]+M[5]*v[2], z=M[6]*v[0]+M[7]*v[1]+M[8]*v[2]; const l=Math.hypot(x,y,z)||1; v=[x/l,y/l,z/l]; }
+  const lam = v[0]*(M[0]*v[0]+M[1]*v[1]+M[2]*v[2]) + v[1]*(M[3]*v[0]+M[4]*v[1]+M[5]*v[2]) + v[2]*(M[6]*v[0]+M[7]*v[1]+M[8]*v[2]);
+  return {vec:v,val:lam};
+}
+function orthonormalize(a,b){
+  const dot=a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+  let bx=b[0]-dot*a[0],by=b[1]-dot*a[1],bz=b[2]-dot*a[2];
+  let bl=Math.hypot(bx,by,bz); if(bl<1e-8){ const tmp=[a[1],-a[0],0]; bx=tmp[0]; by=tmp[1]; bz=tmp[2]; bl=Math.hypot(bx,by,bz)||1; }
+  bx/=bl; by/=bl; bz/=bl;
+  const cx=a[1]*bz-a[2]*by, cy=a[2]*bx-a[0]*bz, cz=a[0]*by-a[1]*bx; const cl=Math.hypot(cx,cy,cz)||1;
+  return {b:[bx,by,bz], c:[cx/cl,cy/cl,cz/cl]};
+}
+function rotationFromPCA(e1,e2,e3){
+  const e2o=orthonormalize(e1,e2).b;
+  const e3o=[ e1[1]*e2o[2]-e1[2]*e2o[1], e1[2]*e2o[0]-e1[0]*e2o[2], e1[0]*e2o[1]-e1[1]*e2o[0] ];
+  const U=new THREE.Matrix3();
+  U.set( e2o[0], e1[0], e3o[0],
+         e2o[1], e1[1], e3o[1],
+         e2o[2], e1[2], e3o[2] );
+  if(U.determinant()<0){ U.set( e2o[0], e1[0], -e3o[0], e2o[1], e1[1], -e3o[1], e2o[2], e1[2], -e3o[2]); }
+  const UT=new THREE.Matrix3().copy(U).transpose();
+  const R4=new THREE.Matrix4();
+  R4.set(
+    UT.elements[0],UT.elements[3],UT.elements[6],0,
+    UT.elements[1],UT.elements[4],UT.elements[7],0,
+    UT.elements[2],UT.elements[5],UT.elements[8],0,
+    0,0,0,1
+  );
+  return R4;
+}
+function sumAreaFacingUpDown(geo){
+  const pos=geo.getAttribute('position'); const idx=geo.index;
+  const cosThresh=Math.cos(45*Math.PI/180);
+  let up=0,down=0;
+  const getV=(i,out)=>{ out.x=pos.getX(i); out.y=pos.getY(i); out.z=pos.getZ(i); };
+  const a=new THREE.Vector3(), b=new THREE.Vector3(), c=new THREE.Vector3();
+  const ab=new THREE.Vector3(), ac=new THREE.Vector3(), n=new THREE.Vector3();
+  const triCount = idx ? (idx.count/3|0) : (pos.count/3|0);
+  if(idx){
+    for(let t=0;t<triCount;t++){
+      const i0=idx.getX(t*3), i1=idx.getX(t*3+1), i2=idx.getX(t*3+2);
+      getV(i0,a); getV(i1,b); getV(i2,c);
+      ab.subVectors(b,a); ac.subVectors(c,a); n.crossVectors(ab,ac);
+      const area=0.5*n.length(); if(area<=0) continue;
+      n.normalize();
+      if(n.y>cosThresh) up+=area;
+      else if(n.y<-cosThresh) down+=area;
+    }
+  }else{
+    for(let t=0;t<triCount;t++){
+      getV(t*3,a); getV(t*3+1,b); getV(t*3+2,c);
+      ab.subVectors(b,a); ac.subVectors(c,a); n.crossVectors(ab,ac);
+      const area=0.5*n.length(); if(area<=0) continue;
+      n.normalize();
+      if(n.y>cosThresh) up+=area;
+      else if(n.y<-cosThresh) down+=area;
+    }
+  }
+  return {up,down};
+}
+function uprightWithLargestBottomDown(geo){
+  if(!geo.attributes.position) geo=geo.toNonIndexed();
+
+  // 1) PCA 对齐
+  const arr=extractPositions(geo);
+  const mu=mean3(arr);
+  const C=cov3(arr,mu);
+  const {vec:e1,val:lam1}=powerIter(C,80);
+  const e1v=e1;
+  const e1e1T=[e1v[0]*e1v[0],e1v[0]*e1v[1],e1v[0]*e1v[2], e1v[1]*e1v[0],e1v[1]*e1v[1],e1v[1]*e1v[2], e1v[2]*e1v[0],e1v[2]*e1v[1],e1v[2]*e1v[2]];
+  const C2=C.map((v,i)=>v - lam1*e1e1T[i]);
+  const {vec:e2}=powerIter(C2,60);
+  const e3=[ e1v[1]*e2[2]-e1v[2]*e2[1], e1v[2]*e2[0]-e1v[0]*e2[2], e1v[0]*e2[1]-e1v[1]*e2[0] ];
+  const R=rotationFromPCA(e1v,e2,e3);
+  geo.applyMatrix4(R);
+
+  // 2) 最大底面朝下（比较朝上/朝下三角形面积）
+  geo.computeVertexNormals(); geo.computeBoundingBox();
+  let {up,down}=sumAreaFacingUpDown(geo);
+  if(up>down){ geo.applyMatrix4(new THREE.Matrix4().makeRotationX(Math.PI)); }
+
+  // 3) 贴地
+  geo.computeVertexNormals(); geo.computeBoundingBox();
+  const minY=geo.boundingBox.min.y;
+  geo.applyMatrix4(new THREE.Matrix4().makeTranslation(0,-minY,0));
+
+  // 4) 轻微增厚（模型特别扁时）
+  geo.computeBoundingBox();
+  const bb=geo.boundingBox;
+  const sx=bb.max.x-bb.min.x, sy=bb.max.y-bb.min.y, sz=bb.max.z-bb.min.z;
+  const maxDim=Math.max(sx,sy,sz)||1;
+  const ratios={x:sx/maxDim,y:sy/maxDim,z:sz/maxDim};
+  let thin='x'; if(ratios.y<ratios[thin]) thin='y'; if(ratios.z<ratios[thin]) thin='z';
+  const THIN_MIN_RATIO=0.18;
+  const current=(thin==='x'?sx:thin==='y'?sy:sz)/maxDim;
+  if(current<THIN_MIN_RATIO){
+    const gain=(THIN_MIN_RATIO/Math.max(current,1e-6));
+    const S=new THREE.Matrix4().makeScale(thin==='x'?gain:1, thin==='y'?gain:1, thin==='z'?gain:1);
+    geo.applyMatrix4(S);
+    geo.computeBoundingBox();
+    const minY2=geo.boundingBox.min.y;
+    if(Math.abs(minY2)>1e-6) geo.applyMatrix4(new THREE.Matrix4().makeTranslation(0,-minY2,0));
+  }
+
+  // 5) （新增）强制全部上下倒置，然后再次贴地
+  geo.applyMatrix4(new THREE.Matrix4().makeRotationX(Math.PI));
+  geo.computeBoundingBox();
+  const minY3=geo.boundingBox.min.y;
+  if (Math.abs(minY3) > 1e-6) {
+    geo.applyMatrix4(new THREE.Matrix4().makeTranslation(0, -minY3, 0));
+  }
+
+  geo.computeVertexNormals(); geo.computeBoundingBox();
+  return geo;
+}
+
+/* URL 兼容 + 加载 */
+function toJsDelivr(url){
+  try{
+    const u=new URL(url);
+    if(u.hostname==="raw.githubusercontent.com"){
+      const [,user,repo,branch,...rest]=u.pathname.split("/");
+      return `https://cdn.jsdelivr.net/gh/${user}/${repo}@${branch}/${rest.join("/")}`;
+    }
+    if(u.hostname==="github.com" && u.pathname.includes("/blob/")){
+      const parts=u.pathname.split("/"); const idx=parts.indexOf("blob");
+      const user=parts[1], repo=parts[2], branch=parts[idx+1], rest=parts.slice(idx+2).join("/");
+      return `https://cdn.jsdelivr.net/gh/${user}/${repo}@${branch}/${rest}`;
+    }
+    return url;
+  }catch{ return url; }
+}
+function generateCaseVariants(url){
+  try{
+    const u=new URL(url); const parts=u.pathname.split("/"); const fname=parts.pop();
+    const dot=fname.lastIndexOf("."), base=dot>=0?fname.slice(0,dot):fname, ext=dot>=0?fname.slice(dot):"";
+    const vs=[base, base[0]?.toUpperCase()+base.slice(1), base.toLowerCase(), base.toUpperCase()];
+    return [...new Set(vs.map(v=>u.origin+parts.join("/")+"/"+v+ext))];
+  }catch{ return [url]; }
+}
+function withTimeout(p,ms,label){ let t; const to=new Promise((_,rej)=>{ t=setTimeout(()=>rej(new Error(`${label||"op"} timeout ${ms}ms`)),ms); }); return Promise.race([p.finally(()=>clearTimeout(t)),to]); }
+function loadSTLWithLoader(url){ return withTimeout(new Promise((res,rej)=>{ new STLLoader().load(url,g=>res(g),undefined,e=>rej(e||new Error("STL load failed"))); }),15000,"STL.load"); }
+async function loadSTLByParse(url){ const r=await withTimeout(fetch(url),15000,"fetch"); if(!r.ok) throw new Error(`fetch ${r.status}`); const buf=await r.arrayBuffer(); return new STLLoader().parse(buf); }
+function buildCandidates(url){ const base=[url]; if(!url.includes("?")) base.push(url+"?raw=1"); const cdn=toJsDelivr(url); if(cdn!==url){ base.push(cdn, cdn+"?raw=1"); } const out=[]; for(const u of base){ for(const v of generateCaseVariants(u)) out.push(v); } return [...new Set(out)]; }
+
+async function loadModel(url){
+  if(!url||url===currentURL) return;
+  currentURL=url; clearModel(); setBanner("Loading 3D model…");
+  const candidates=buildCandidates(url);
+  let lastErr=null;
+  for(const u of candidates){
+    try{
+      loading.textContent="Loading 3D model…\n"+u;
+      let geo=await loadSTLWithLoader(u);
+      geo = uprightWithLargestBottomDown(geo);           // 立正 + 底面朝下 + 全部倒置
+      const mesh=new THREE.Mesh(geo, makeGradientMaterial(geo));
+      const maxDim=fitCamera(mesh); modelGroup.add(mesh);
+      rescaleDecor(maxDim); hideBanner(); return;
+    }catch(e1){
+      try{
+        loading.textContent="Parsing STL…\n"+u;
+        let geo=await loadSTLByParse(u);
+        geo = uprightWithLargestBottomDown(geo);
+        const mesh=new THREE.Mesh(geo, makeGradientMaterial(geo));
+        const maxDim=fitCamera(mesh); modelGroup.add(mesh);
+        rescaleDecor(maxDim); hideBanner(); return;
+      }catch(e2){ lastErr=e2; }
+    }
+  }
+  console.error("All STL attempts failed", lastErr);
+  setBanner("Failed to load STL.\nTry GLB or check repo/filename.");
+}
+
+window.__loadStormModel=loadModel;
+window.__clearStormModel=()=>{currentURL=null;clearModel();hideBanner();};
+
+const fsBtn=document.getElementById("fsBtn");
+if(fsBtn){
+  const root=document.documentElement, inFS=()=>document.fullscreenElement||document.webkitFullscreenElement;
+  fsBtn.onclick=async()=>{ try{ if(!inFS()){ if(root.requestFullscreen) await root.requestFullscreen(); else if(root.webkitRequestFullscreen) root.webkitRequestFullscreen(); } else { if(document.exitFullscreen) await document.exitFullscreen(); else if(document.webkitExitFullscreen) document.webkitExitFullscreen(); } }catch(e){ console.warn(e); } };
+  document.addEventListener('fullscreenchange',()=>{ fsBtn.textContent=(document.fullscreenElement?'Exit Fullscreen':'Enter Fullscreen'); });
+}
+
+init3D();
+</script>
+
+<!-- Data + Map (p5) -->
+<script>
+/* ===== Data ===== */
+const NAME2CODE={"Florida":"FL","Alabama":"AL","Mississippi":"MS","Louisiana":"LA","Texas":"TX","Georgia":"GA","South Carolina":"SC","North Carolina":"NC","Virginia":"VA","New Jersey":"NJ","New York":"NY","Connecticut":"CT","Maryland":"MD","Delaware":"DE","Pennsylvania":"PA","Massachusetts":"MA","Rhode Island":"RI","Maine":"ME","California":"CA","Oregon":"OR","Washington":"WA","Arizona":"AZ","New Mexico":"NM","Nevada":"NV","Utah":"UT","Colorado":"CO","Wyoming":"WY","Montana":"MT","North Dakota":"ND","South Dakota":"SD","Nebraska":"NE","Kansas":"KS","Oklahoma":"OK","Minnesota":"MN","Iowa":"IA","Missouri":"MO","Arkansas":"AR","Tennessee":"TN","Kentucky":"KY","West Virginia":"WV","Vermont":"VT","New Hampshire":"NH"};
+const STORM_STATES={Andrew:["FL","LA"],Opal:["FL","AL"],Floyd:["NC","SC"],Isabel:["NC","VA"],Ivan:["AL","FL"],Charley:["FL"],Katrina:["LA","MS","AL"],Rita:["TX","LA"],Wilma:["FL"],Ike:["TX","LA"],Sandy:["NJ","NY","CT"],Harvey:["TX","LA"],Irma:["FL","GA","SC"],Maria:["PR"],Michael:["FL","GA"],Dorian:["NC"],Laura:["LA","TX"],Ida:["LA","MS"],Ian:["FL","SC"],Hilary:[],Lee:[],Beryl:["TX"]};
+const STORMS=[
+  {name:"Andrew",year:1992,lat:25.5,lon:-80.5},
+  {name:"Opal",year:1995,lat:30.3,lon:-87.1},
+  {name:"Floyd",year:1999,lat:33.9,lon:-77.9},
+  {name:"Isabel",year:2003,lat:35.0,lon:-76.5},
+  {name:"Ivan",year:2004,lat:30.3,lon:-87.7},
+  {name:"Charley",year:2004,lat:26.7,lon:-82.3},
+  {name:"Katrina",year:2005,lat:29.0,lon:-89.3},
+  {name:"Rita",year:2005,lat:29.7,lon:-93.9},
+  {name:"Wilma",year:2005,lat:25.8,lon:-81.7},
+  {name:"Ike",year:2008,lat:29.3,lon:-94.8},
+  {name:"Sandy",year:2012,lat:39.4,lon:-74.4},
+  {name:"Harvey",year:2017,lat:28.0,lon:-97.0},
+  {name:"Irma",year:2017,lat:24.7,lon:-81.5},
+  {name:"Maria",year:2017,lat:18.05,lon:-65.88,offMap:true},
+  {name:"Michael",year:2018,lat:29.9,lon:-85.5},
+  {name:"Dorian",year:2019,lat:35.2,lon:-75.5},
+  {name:"Laura",year:2020,lat:29.8,lon:-93.3},
+  {name:"Ida",year:2021,lat:29.1,lon:-90.2},
+  {name:"Ian",year:2022,lat:26.7,lon:-82.3},
+  {name:"Hilary",year:2023,lat:32.0,lon:-117.0,noUS:true},
+  {name:"Lee",year:2023,lat:44.5,lon:-66.0,noUS:true},
+  {name:"Beryl",year:2024,lat:28.6,lon:-95.9}
+];
+const STORM_MODEL_URLS={
+ "Andrew":"https://raw.githubusercontent.com/yyang8260/h/main/Andrew1992.stl",
+ "Opal":"https://raw.githubusercontent.com/yyang8260/h/main/Opal1995.stl",
+ "Floyd":"https://raw.githubusercontent.com/yyang8260/h/main/Floyd1999.stl",
+ "Isabel":"https://raw.githubusercontent.com/yyang8260/h/main/Isabel2003.stl",
+ "Ivan":"https://raw.githubusercontent.com/yyang8260/h/main/Ivan2004.stl",
+ "Charley":"https://raw.githubusercontent.com/yyang8260/h/main/Charley2004.stl",
+ "Katrina":"https://raw.githubusercontent.com/yyang8260/h/main/Katrina2005.stl",
+ "Rita":"https://raw.githubusercontent.com/yyang8260/h/main/Rita2005.stl",
+ "Wilma":"https://raw.githubusercontent.com/yyang8260/h/main/Wilma2005.stl",
+ "Ike":"https://raw.githubusercontent.com/yyang8260/h/main/Ike2008.stl",
+ "Sandy":"https://raw.githubusercontent.com/yyang8260/h/main/Sandy2012.stl",
+ "Harvey":"https://raw.githubusercontent.com/yyang8260/h/main/Harvey2017.stl",
+ "Irma":"https://raw.githubusercontent.com/yyang8260/h/main/Irma2017.stl",
+ "Maria":"https://raw.githubusercontent.com/yyang8260/h/main/Maria2017.stl",
+ "Michael":"https://raw.githubusercontent.com/yyang8260/h/main/Michael2018.stl",
+ "Dorian":"https://raw.githubusercontent.com/yyang8260/h/main/Dorian2019.stl",
+ "Laura":"https://raw.githubusercontent.com/yyang8260/h/main/Laura2020.stl",
+ "Ida":"https://raw.githubusercontent.com/yyang8260/h/main/Ida2021.stl",
+ "Ian":"https://raw.githubusercontent.com/yyang8260/h/main/Ian2022.stl",
+ "Hilary":"https://raw.githubusercontent.com/yyang8260/h/main/Hilary2023.stl",
+ "Lee":"https://raw.githubusercontent.com/yyang8260/h/main/Lee2023.stl",
+ "Beryl":"https://raw.githubusercontent.com/yyang8260/h/main/Beryl2024.stl"
+};
+
+/* ===== Map & interaction ===== */
+let STATE_POLY={}; let ALL_CODES=[]; let curPB=null, targetPB=null;
+let t=0,selectedStorm=null,screenStorms=[]; let selectedState=null;
+let yrMinEl,yrMaxEl,yrMinLbl,yrMaxLbl,ymin=1992,ymax=2024;
+let clickFX=null; const CLICK_FX_DURATION=0.9;
+
+const φ1=29.5*Math.PI/180, φ2=45.5*Math.PI/180, φ0=37.5*Math.PI/180, λ0=-96*Math.PI/180;
+const n=0.5*(Math.sin(φ1)+Math.sin(φ2));
+const C=Math.cos(φ1)*Math.cos(φ1)+2*n*Math.sin(φ1);
+const ρ0=Math.sqrt(C-2*n*Math.sin(φ0))/n;
+function projectAlbers(latDeg,lonDeg){ const φ=latDeg*Math.PI/180, λ=lonDeg*Math.PI/180; const ρ=Math.sqrt(C-2*n*Math.sin(φ))/n; const θ=n*(λ-λ0); const x=ρ*Math.sin(θ); const y=ρ0-ρ*Math.cos(θ); return {x,y}; }
+function projectedBoundsForStates(codes){ let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity,found=false; for(const code of codes){ const rings=STATE_POLY[code]; if(!rings)continue; for(const r of rings){ for(const pair of r){ const p=projectAlbers(pair[1],pair[0]); if(p.x<minX)minX=p.x; if(p.x>maxX)maxX=p.x; if(p.y<minY)minY=p.y; if(p.y>maxY)maxY=p.y; found=true; }}} if(!found){return {minX:-2.5,maxX:2.5,minY:-2,maxY:2};} const padX=(maxX-minX)*0.08,padY=(maxY-minY)*0.08; return {minX:minX-padX,maxX:maxX+padX,minY:minY-padY,maxY:maxY+padY}; }
+function lerpPB(a,b,k){ if(!a) return {...b}; return {minX:a.minX+(b.minX-a.minX)*k,maxX:a.maxX+(b.maxX-a.maxX)*k,minY:a.minY+(b.minY-a.minY)*k,maxY:a.maxY+(b.maxY-a.maxY)*k}; }
+function projToCanvas(px,py){ const pad=60; const sx=(width-2*pad)/(curPB.maxX-curPB.minX); const sy=(height-2*pad)/(curPB.maxY-curPB.minY); const s=Math.min(sx,sy); return {x:pad+(px-curPB.minX)*s, y: pad+(curPB.maxY-py)*s}; }
+function latlonToXY(lat,lon){ const p=projectAlbers(lat,lon); return projToCanvas(p.x,p.y); }
+async function loadStates(){ const url="https://raw.githubusercontent.com/PublicaMundi/MappingAPI/master/data/geojson/us-states.json"; const gj=await fetch(url).then(r=>r.json()); for(const f of gj.features){ const name=f.properties&&f.properties.name; if(name==="Alaska"||name==="Hawaii") continue; const code=NAME2CODE[name]; if(!code) continue; const g=f.geometry,rings=[]; if(g.type==="Polygon"){ for(const r of g.coordinates) rings.push(r); } else if(g.type==="MultiPolygon"){ for(const poly of g.coordinates) for(const r of poly) rings.push(r); } STATE_POLY[code]=rings; } ALL_CODES=Object.keys(STATE_POLY); }
+function drawOcean(time){
+  for(let y=0;y<height;y++){ const c1=18,c2=70; const g=c1+(c2-c1)*(y/height); stroke(8,g,80+120*(y/height)); line(0,y,width,y); }
+  const ctx=drawingContext; ctx.save(); ctx.globalCompositeOperation='screen';
+  const ripples=[{x:width*0.25+40*Math.sin(time*0.3),y:height*0.35+20*Math.cos(time*0.2),r:Math.min(width,height)*0.55,a:0.05},{x:width*0.75+30*Math.cos(time*0.26),y:height*0.60+25*Math.sin(time*0.18),r:Math.min(width,height)*0.65,a:0.05}];
+  for(const rp of ripples){ const g=ctx.createRadialGradient(rp.x,rp.y,0,rp.x,rp.y,rp.r); const k=(Math.sin(time*0.9)+1)/2;
+    g.addColorStop(0,`rgba(210,235,255,${(rp.a*0.40+0.02*k).toFixed(3)})`);
+    g.addColorStop(0.25,`rgba(170,205,255,${(rp.a*0.26+0.015*k).toFixed(3)})`);
+    g.addColorStop(0.5,`rgba(120,170,255,${(rp.a*0.16+0.010*k).toFixed(3)})`);
+    g.addColorStop(1,"rgba(0,0,0,0)");
+    ctx.fillStyle=g; ctx.beginPath(); ctx.rect(0,0,width,height); ctx.fill();
+  }
+  noFill(); stroke(210,230,255,20); strokeWeight(1);
+  const step=22,amp=6; for(let y=step*0.5;y<height;y+=step){ beginShape(); for(let x=0;x<=width;x+=32){ const yy=y+amp*Math.sin(x*0.02+time*0.8+y*0.01); vertex(x,yy);} endShape();}
+  ctx.restore();
+}
+function drawUSLandStylized(){
+  const ctx=drawingContext; const grad=ctx.createLinearGradient(0,60,0,height-60);
+  grad.addColorStop(0,"rgba(255,255,255,0.22)"); grad.addColorStop(0.5,"rgba(255,255,255,0.18)"); grad.addColorStop(1,"rgba(255,255,255,0.14)");
+  ctx.save(); ctx.shadowColor="rgba(210,230,255,0.40)"; ctx.shadowBlur=22; noStroke(); ctx.fillStyle=grad;
+  for(const code in STATE_POLY){ const rings=STATE_POLY[code]; for(const r of rings){ beginShape(); for(const pair of r){ const v=latlonToXY(pair[1],pair[0]); vertex(v.x,v.y);} endShape(CLOSE);} }
+  ctx.restore();
+  noFill(); stroke(230,245,255,140); strokeWeight(1.25);
+  for(const code in STATE_POLY){ const rings=STATE_POLY[code]; for(const r of rings){ beginShape(); for(const pair of r){ const v=latlonToXY(pair[1],pair[0]); vertex(v.x,v.y);} endShape(CLOSE);} }
+}
+const ICON_SCALE=0.82, ICON_ARMS=3, ICON_TURNS=2.3, ICON_GAP=0.65, ICON_TAPER=1.2, ICON_NOISE=0.015;
+function easeOutCubic(x){return 1-Math.pow(1-x,3);}
+function glowCircle(x,y,r,a){ const prev=drawingContext.globalCompositeOperation; drawingContext.globalCompositeOperation='screen'; noStroke();
+  fill(200,230,255,a*0.28); circle(x,y,r*2.6); fill(200,230,255,a*0.18); circle(x,y,r*1.9); fill(200,230,255,a*0.10); circle(x,y,r*1.3); drawingContext.globalCompositeOperation=prev;}
+function drawSpiralIconPolished(x,y,selected,i,tLocal){
+  push(); translate(x,y); rotate(0.08*sin(tLocal*1.0+i*1.6));
+  const base=(selected?14:11)*ICON_SCALE; const R=base*(1+0.02*sin(tLocal*2.0+i*2.1));
+  glowCircle(0,0,R*1.0,selected?120:80); noFill(); stroke(242,248,255,selected?240:210); strokeWeight(selected?1.8:1.4); circle(0,0,R*1.22);
+  noStroke(); fill(12,28,66,235); circle(0,0,R*0.32);
+  const a=R*0.12,b=0.19,thMax=TWO_PI*ICON_TURNS,step=0.06,dashLen=0.42,gapLen=dashLen*ICON_GAP,cycle=dashLen+gapLen;
+  for(let arm=0;arm<ICON_ARMS;arm++){
+    const offset=arm*(TWO_PI/ICON_ARMS); let acc=0,x0=null,y0=null,thPrev=null;
+    for(let th=0;th<=thMax;th+=step){
+      const rr1=a*Math.exp(b*th); const ang1=th+offset; const nud1=ICON_NOISE*rr1*Math.sin(th*3.1+i*0.7+arm*1.3);
+      const x1=(rr1+nud1)*Math.cos(ang1), y1=(rr1+nud1)*Math.sin(ang1);
+      if(thPrev===null){x0=x1;y0=y1;thPrev=th;continue;} const dx=x1-x0,dy=y1-y0,dl=Math.hypot(dx,dy); acc+=dl;
+      const on=(acc%cycle)<=dashLen; const t01=easeOutCubic(Math.min(1,th/thMax)); const w=(selected?1.7:1.4)*(1.0+ICON_TAPER*(0.35-t01*0.35));
+      if(on){ stroke(205,225,255,selected?205:165); strokeWeight(w); line(x0,y0,x1,y1); }
+      x0=x1; y0=y1; thPrev=th;
+    }
+  }
+  for(let arm=0;arm<ICON_ARMS;arm++){
+    const offset=arm*(TWO_PI/ICON_ARMS)+0.015; let acc=0,x0=null,y0=null,thPrev=null;
+    for(let th=0;th<=thMax;th+=step){
+      const rr1=a*Math.exp(b*th)*0.97; const ang1=th+offset; const nud1=ICON_NOISE*rr1*0.7*Math.cos(th*2.9+i*0.5+arm*1.1);
+      const x1=(rr1+nud1)*Math.cos(ang1), y1=(rr1+nud1)*Math.sin(ang1);
+      if(thPrev===null){x0=x1;y0=y1;thPrev=th;continue;} const dx=x1-x0,dy=y1-y0,dl=Math.hypot(dx,dy); acc+=dl;
+      const on=(acc%(0.42+0.42*ICON_GAP))<=0.42; const t01=easeOutCubic(Math.min(1,th/thMax)); const w=(selected?1.1:0.9)*(1.0+0.8*(0.35-t01*0.35));
+      if(on){ stroke(250,252,255,selected?220:190); strokeWeight(w); line(x0,y0,x1,y1); }
+      x0=x1; y0=y1; thPrev=th;
+    }
+  }
+  pop();
+}
+function drawLabelHalo(txt,x,y){ noStroke(); fill(18,36,80,120); textSize(12); textAlign(LEFT,CENTER); text(txt,x+1,y+1); fill(225,240,255,220); text(txt,x,y); }
+
+function pointInPolygon(px,py,verts){ let inside=false; for(let i=0,j=verts.length-1;i<verts.length;j=i++){ const xi=verts[i].x,yi=verts[i].y; const xj=verts[j].x,yj=verts[j].y; const inter=((yi>py)!=(yj>py))&&(px< (xj-xi)*(py-yi)/(yj-yi+1e-9)+xi); if(inter) inside=!inside; } return inside; }
+
+function setup(){
+  const host=document.getElementById("mapHost").getBoundingClientRect();
+  createCanvas(Math.floor(host.width),Math.floor(host.height)).parent("mapHost");
+  pixelDensity(Math.min(window.devicePixelRatio||1,2));
+  yrMinEl=document.getElementById("yrMin"); yrMaxEl=document.getElementById("yrMax");
+  yrMinLbl=document.getElementById("yrMinLbl"); yrMaxLbl=document.getElementById("yrMaxLbl");
+  const sync=()=>{ let a=+yrMinEl.value,b=+yrMaxEl.value; if(a>b){[a,b]=[b,a];yrMinEl.value=a;yrMaxEl.value=b;} ymin=a;ymax=b; yrMinLbl.textContent=a; yrMaxLbl.textContent=b; };
+  yrMinEl.oninput=yrMaxEl.oninput=sync; sync();
+  document.getElementById("resetBtn").onclick=()=>{ selectedStorm=null; selectedState=null; updateInfo(); targetPB=projectedBoundsForStates(ALL_CODES); window.__clearStormModel&&window.__clearStormModel(); };
+  loadStates().then(()=>{ targetPB=projectedBoundsForStates(Object.keys(STATE_POLY)); curPB=null; });
+
+  const mapHost=document.getElementById("mapHost"); let _rafRO=false;
+  new ResizeObserver(()=>{ if(_rafRO)return; _rafRO=true; requestAnimationFrame(()=>{ _rafRO=false; const b=mapHost.getBoundingClientRect(); const w=Math.floor(b.width),h=Math.floor(b.height); if(w>0&&h>0&&(w!==width||h!==height)){ resizeCanvas(w,h,true);} }); }).observe(mapHost);
+}
+function draw(){
+  t+=0.01; if(targetPB){ curPB=lerpPB(curPB,targetPB,0.12);} else if(!curPB){ curPB={minX:-3,maxX:3,minY:-2.5,maxY:2.5}; }
+  drawOcean(millis()/1000); drawUSLandStylized();
+  if(selectedState && STATE_POLY[selectedState]){
+    const rings=STATE_POLY[selectedState];
+    noStroke(); fill(140,190,255,110);
+    for(const r of rings){ beginShape(); for(const pair of r){ const v=latlonToXY(pair[1],pair[0]); vertex(v.x,v.y);} endShape(CLOSE); }
+    noFill(); stroke(220,240,255,200); strokeWeight(1.8);
+    for(const r of rings){ beginShape(); for(const pair of r){ const v=latlonToXY(pair[1],pair[0]); vertex(v.x,v.y);} endShape(CLOSE); }
+  }
+  if(selectedStorm){
+    const codes=STORM_STATES[selectedStorm.name]||[];
+    for(const c of codes){ if(c==="PR") continue; const rings=STATE_POLY[c]; if(!rings) continue;
+      noStroke(); fill(120,170,255,90);
+      for(const r of rings){ beginShape(); for(const pair of r){ const v=latlonToXY(pair[1],pair[0]); vertex(v.x,v.y);} endShape(CLOSE); }
+      noFill(); stroke(200,230,255,180); strokeWeight(1.4);
+      for(const r of rings){ beginShape(); for(const pair of r){ const v=latlonToXY(pair[1],pair[0]); vertex(v.x,v.y);} endShape(CLOSE); }
+    }
+  }
+  let screenStormsLocal=[];
+  for(let i=0;i<STORMS.length;i++){
+    const s=STORMS[i]; if(s.noUS||s.offMap) continue; if(s.year<ymin||s.year>ymax) continue;
+    const p=latlonToXY(s.lat,s.lon); const sel=selectedStorm&&selectedStorm.name===s.name;
+    drawSpiralIconPolished(p.x,p.y,sel,i,t); drawLabelHalo(`${s.name} (${s.year})`,p.x+12,p.y-9);
+    const pickR=(sel?14:11)*0.95*ICON_SCALE; screenStormsLocal.push({x:p.x,y:p.y,r:pickR,storm:s});
+  }
+  screenStorms=screenStormsLocal;
+  noStroke(); fill(230,240,255); textSize(15); text("Contiguous U.S. · Click a storm for 3D · Click a state to highlight →", 60, 44);
+
+  if(clickFX){
+    clickFX.age+=deltaTime/1000; const a=clickFX.age/CLICK_FX_DURATION;
+    if(a>=1){ clickFX=null; } else {
+      const k=1-Math.pow(1-a,3); const maxR=Math.hypot(width,height); const r1=k*maxR*0.45, r2=k*maxR*0.85;
+      const prev=drawingContext.globalCompositeOperation; drawingContext.globalCompositeOperation='screen';
+      noFill(); stroke(210,230,255,160*(1-a)); strokeWeight(22*(1-a)+2); circle(clickFX.x,clickFX.y,r1*2);
+      stroke(255,255,255,90*(1-a)); strokeWeight(12*(1-a)+1); circle(clickFX.x,clickFX.y,r2*2); drawingContext.globalCompositeOperation=prev;
+      const ctx=drawingContext; const g=ctx.createRadialGradient(clickFX.x,clickFX.y,r1*0.6,clickFX.x,clickFX.y,Math.max(r2,1));
+      g.addColorStop(0,"rgba(0,0,0,0)"); g.addColorStop(1,"rgba(0,0,0,"+(0.22*(1-a)).toFixed(3)+")"); ctx.save(); ctx.fillStyle=g; ctx.fillRect(0,0,width,height); ctx.restore();
+    }
+  }
+}
+function mousePressed(){
+  let picked=null,best=1e9,hitXY=null;
+  for(const it of screenStorms){ const d=dist(mouseX,mouseY,it.x,it.y); if(d<it.r && d<best){picked=it.storm;best=d; hitXY={x:it.x,y:it.y};} }
+  if(picked){
+    selectedStorm=picked; selectedState=null; updateInfo();
+    if(hitXY) clickFX={x:hitXY.x, y:hitXY.y, age:0};
+    const codes=(STORM_STATES[selectedStorm.name]||[]).filter(c=>STATE_POLY[c]); if(codes.length) targetPB=projectedBoundsForStates(codes);
+    const url=STORM_MODEL_URLS[selectedStorm.name];
+    if(url && window.__loadStormModel) window.__loadStormModel(url); else window.__clearStormModel&&window.__clearStormModel(); return;
+  }
+  const code=pickStateAt(mouseX,mouseY);
+  if(code){ selectedState=code; selectedStorm=null; updateInfo(); targetPB=projectedBoundsForStates([code]); window.__clearStormModel&&window.__clearStormModel(); }
+  else{ if(selectedState||selectedStorm){ selectedState=null; selectedStorm=null; updateInfo(); targetPB=projectedBoundsForStates(ALL_CODES); window.__clearStormModel&&window.__clearStormModel(); } }
+}
+function pickStateAt(mx,my){
+  let hitCode=null; for(const code in STATE_POLY){ const rings=STATE_POLY[code]; let anyHit=false;
+    for(const r of rings){ const verts=[]; for(const pair of r){ const v=latlonToXY(pair[1],pair[0]); verts.push({x:v.x,y:v.y}); } if(pointInPolygon(mx,my,verts)){ anyHit=true; break; } }
+    if(anyHit){ hitCode=code; break; }
+  } return hitCode;
+}
+function updateInfo(){
+  const nm=document.getElementById("name"), yr=document.getElementById("year"), latlon=document.getElementById("latlon"), st=document.getElementById("states");
+  if(!selectedStorm){ nm.textContent=yr.textContent=latlon.textContent="—"; st.innerHTML=""; return; }
+  nm.textContent=selectedStorm.name; yr.textContent=selectedStorm.year; latlon.textContent=`${selectedStorm.lat.toFixed(2)}, ${selectedStorm.lon.toFixed(2)}`;
+  st.innerHTML=""; const arr=STORM_STATES[selectedStorm.name]||[]; for(const c of arr){ const d=document.createElement("span"); d.className="chip"; d.textContent=c; st.appendChild(d); }
+}
+</script>
+</body>
+</html>
